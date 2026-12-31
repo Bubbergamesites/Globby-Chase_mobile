@@ -1,0 +1,197 @@
+name: Build Globby Chase Mobile APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create the Android project
+        run: |
+          APP=android/app/src/main
+          mkdir -p $APP/java/com/globbychase/mobile $APP/assets \
+                   $APP/res/values $APP/res/mipmap-anydpi-v26 $APP/res/drawable-xxxhdpi
+
+          cat > android/settings.gradle <<'END'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "GlobbyChaseMobile"
+          include ":app"
+          END
+
+          cat > android/app/build.gradle <<'END'
+          plugins { id "com.android.application" version "8.7.3" }
+
+          android {
+              namespace "com.globbychase.mobile"
+              compileSdk 35
+              defaultConfig {
+                  applicationId "com.globbychase.mobile"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+                  versionName "1.0"
+              }
+          }
+          END
+
+          cat > $APP/AndroidManifest.xml <<'END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="Globby Chase Mobile"
+                  android:icon="@mipmap/ic_launcher"
+                  android:hardwareAccelerated="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+                      android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          END
+
+          cat > $APP/java/com/globbychase/mobile/MainActivity.java <<'END'
+          package com.globbychase.mobile;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  web = new WebView(this);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      getWindow().getDecorView().setSystemUiVisibility(
+                          View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                          | View.SYSTEM_UI_FLAG_FULLSCREEN
+                          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  web.onPause();
+                  web.pauseTimers();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  web.resumeTimers();
+                  web.onResume();
+              }
+          }
+          END
+
+      - name: Add the game and touch buttons
+        run: |
+          cat > touch.html <<'END'
+          <style>
+            .fullscreen-button { display: none !important; }
+            .tb { position: fixed; bottom: 16px; width: 76px; height: 76px; border-radius: 50%;
+                  border: 2px solid #fff; background: rgba(255,255,255,.25); color: #fff;
+                  font-size: 30px; z-index: 9999; touch-action: none; user-select: none;
+                  -webkit-user-select: none; display: flex; align-items: center; justify-content: center; }
+            .tb.on { background: rgba(255,60,60,.7); }
+          </style>
+          <div class="tb" data-key="ArrowLeft" style="left:16px">&#9664;</div>
+          <div class="tb" data-key="ArrowRight" style="left:108px">&#9654;</div>
+          <div class="tb" data-key="ArrowUp" style="right:24px">&#9650;</div>
+          <div class="tb" data-key="z" style="right:24px;bottom:110px;width:44px;height:44px;font-size:18px">Z</div>
+          <script>
+            document.querySelectorAll('.tb').forEach(function (b) {
+              function press(down) {
+                b.classList.toggle('on', down);
+                window.vm.postIOData('keyboard', { key: b.dataset.key, isDown: down });
+              }
+              b.addEventListener('pointerdown', function (e) { e.preventDefault(); press(true); });
+              ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (n) {
+                b.addEventListener(n, function () { press(false); });
+              });
+              ['touchstart', 'touchmove', 'touchend', 'mousedown', 'mouseup'].forEach(function (n) {
+                b.addEventListener(n, function (e) { e.stopPropagation(); });
+              });
+            });
+          </script>
+          END
+          python3 - <<'END'
+          page = open('index.html', encoding='utf-8').read()
+          extra = open('touch.html', encoding='utf-8').read()
+          head, tag, tail = page.rpartition('</body>')
+          assert tag, 'index.html has no </body> tag'
+          open('android/app/src/main/assets/index.html', 'w', encoding='utf-8').write(head + extra + tag + tail)
+          END
+
+      - name: Make the app icon
+        run: |
+          RES=android/app/src/main/res
+          convert icon.png -resize 360x360 -background '#FF0000' -gravity center \
+            -extent 432x432 $RES/drawable-xxxhdpi/ic_foreground.png
+          echo '<resources><color name="icon_bg">#FF0000</color></resources>' > $RES/values/colors.xml
+          cat > $RES/mipmap-anydpi-v26/ic_launcher.xml <<'END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_bg" />
+              <foreground android:drawable="@drawable/ic_foreground" />
+          </adaptive-icon>
+          END
+
+      - name: Build APK
+        run: |
+          gradle -p android :app:assembleDebug --no-daemon
+          cp android/app/build/outputs/apk/debug/app-debug.apk GlobbyChaseMobile.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlobbyChaseMobile
+          path: GlobbyChaseMobile.apk
